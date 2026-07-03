@@ -607,6 +607,7 @@ mod tests_slow_path_validation {
             supports_tailwind: false,
             supports_oxfmt: false,
             supports_svelte: false,
+            supports_ember: false,
         };
         let err = resolver.resolve(kind).unwrap_err();
         assert!(err.contains("printWidth"), "expected printWidth validation error, got: {err}");
@@ -655,6 +656,7 @@ mod tests_slow_path_validation {
             supports_tailwind: true,
             supports_oxfmt: true,
             supports_svelte: false,
+            supports_ember: false,
         };
         let err = resolve_for_api(serde_json::json!({ "printWidth": 1000 }), kind, Path::new("."))
             .unwrap_err();

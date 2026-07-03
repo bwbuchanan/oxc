@@ -5,6 +5,7 @@
 
 export type ArrowParensConfig = "always" | "avoid";
 export type EmbeddedLanguageFormattingConfig = "auto" | "off";
+export type EmberUserConfig = boolean | EmberConfig;
 export type EndOfLineConfig = "lf" | "crlf" | "cr";
 export type HtmlWhitespaceSensitivityConfig = "css" | "strict" | "ignore";
 export type JsdocUserConfig = boolean | JsdocConfig;
@@ -56,10 +57,25 @@ export interface Oxfmtrc {
   /**
    * Control whether to format embedded parts (For example, CSS-in-JS, or JS-in-Vue, etc.) in the file.
    *
-   * - Languages: JS, JSX, TS, TSX, HTML, Vue, Angular, Svelte, Markdown, MDX (languages with embedded code)
+   * - Languages: JS, JSX, TS, TSX, HTML, Vue, Angular, Svelte, Markdown, MDX, Ember (languages with embedded code)
    * - Default: `"auto"`
    */
   embeddedLanguageFormatting?: EmbeddedLanguageFormattingConfig;
+  /**
+   * Options for `prettier-plugin-ember-template-tag`.
+   *
+   * Pass `true` or an object to enable `.gjs`/`.gts` (Ember/Glimmer) file formatting,
+   * or `false` (handy in overrides) / omit to disable.
+   * Setting `true` resets to defaults — any options inherited from a parent scope are dropped.
+   *
+   * NOTE: `prettier-plugin-ember-template-tag` requires the `content-tag` package at runtime,
+   * but Oxfmt does NOT bundle or auto-install it.
+   * You must install `content-tag` yourself in your project, formatting will fail at runtime otherwise.
+   *
+   * - Languages: Ember Template Tag (gjs, gts)
+   * - Default: Disabled
+   */
+  ember?: EmberUserConfig;
   /**
    * Which end of line characters to apply.
    *
@@ -73,7 +89,7 @@ export interface Oxfmtrc {
   /**
    * Specify the global whitespace sensitivity for HTML, Vue, Angular, and Handlebars.
    *
-   * - Languages: HTML, Angular, Vue, Handlebars, Svelte
+   * - Languages: HTML, Angular, Vue, Handlebars, Svelte, Ember
    * - Default: `"css"`
    */
   htmlWhitespaceSensitivity?: HtmlWhitespaceSensitivityConfig;
@@ -176,7 +192,7 @@ export interface Oxfmtrc {
    *
    * For JSX, you can set the `jsxSingleQuote` option.
    *
-   * - Languages: JS, JSX, TS, TSX, CSS, Less, SCSS, Markdown, MDX, YAML, Handlebars, Svelte
+   * - Languages: JS, JSX, TS, TSX, CSS, Less, SCSS, Markdown, MDX, YAML, Handlebars, Svelte, Ember
    * - Default: `false`
    * - Overrides `.editorconfig.quote_type`
    */
@@ -264,6 +280,22 @@ export interface Oxfmtrc {
    * - Default: `false`
    */
   vueIndentScriptAndStyle?: boolean;
+  [k: string]: unknown;
+}
+export interface EmberConfig {
+  /**
+   * Whether to wrap top-level standalone `<template>` tags in `export default`.
+   *
+   * - Default: `false`
+   */
+  templateExportDefault?: boolean;
+  /**
+   * Whether to use single quotes instead of double quotes inside `<template>` tags.
+   * Falls back to the top-level `singleQuote` option when unset.
+   *
+   * - Default: unset
+   */
+  templateSingleQuote?: boolean;
   [k: string]: unknown;
 }
 export interface JsdocConfig {
@@ -383,10 +415,25 @@ export interface FormatConfig {
   /**
    * Control whether to format embedded parts (For example, CSS-in-JS, or JS-in-Vue, etc.) in the file.
    *
-   * - Languages: JS, JSX, TS, TSX, HTML, Vue, Angular, Svelte, Markdown, MDX (languages with embedded code)
+   * - Languages: JS, JSX, TS, TSX, HTML, Vue, Angular, Svelte, Markdown, MDX, Ember (languages with embedded code)
    * - Default: `"auto"`
    */
   embeddedLanguageFormatting?: EmbeddedLanguageFormattingConfig;
+  /**
+   * Options for `prettier-plugin-ember-template-tag`.
+   *
+   * Pass `true` or an object to enable `.gjs`/`.gts` (Ember/Glimmer) file formatting,
+   * or `false` (handy in overrides) / omit to disable.
+   * Setting `true` resets to defaults — any options inherited from a parent scope are dropped.
+   *
+   * NOTE: `prettier-plugin-ember-template-tag` requires the `content-tag` package at runtime,
+   * but Oxfmt does NOT bundle or auto-install it.
+   * You must install `content-tag` yourself in your project, formatting will fail at runtime otherwise.
+   *
+   * - Languages: Ember Template Tag (gjs, gts)
+   * - Default: Disabled
+   */
+  ember?: EmberUserConfig;
   /**
    * Which end of line characters to apply.
    *
@@ -400,7 +447,7 @@ export interface FormatConfig {
   /**
    * Specify the global whitespace sensitivity for HTML, Vue, Angular, and Handlebars.
    *
-   * - Languages: HTML, Angular, Vue, Handlebars, Svelte
+   * - Languages: HTML, Angular, Vue, Handlebars, Svelte, Ember
    * - Default: `"css"`
    */
   htmlWhitespaceSensitivity?: HtmlWhitespaceSensitivityConfig;
@@ -489,7 +536,7 @@ export interface FormatConfig {
    *
    * For JSX, you can set the `jsxSingleQuote` option.
    *
-   * - Languages: JS, JSX, TS, TSX, CSS, Less, SCSS, Markdown, MDX, YAML, Handlebars, Svelte
+   * - Languages: JS, JSX, TS, TSX, CSS, Less, SCSS, Markdown, MDX, YAML, Handlebars, Svelte, Ember
    * - Default: `false`
    * - Overrides `.editorconfig.quote_type`
    */

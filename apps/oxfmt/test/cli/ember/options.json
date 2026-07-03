@@ -1,0 +1,6 @@
+[
+  { "args": ["--check", "--config", "./fmt-with-ember.json"] },
+  { "args": ["--check", "--config", "./fmt-no-ember.json"] },
+  { "args": ["--config", "./fmt-with-ember.json"] },
+  { "args": ["--config", "./fmt-template-single-quote.json"] }
+]

@@ -60,6 +60,7 @@ export async function runMigratePrettier() {
   let hasTailwindcssPlugin = false;
   let hasSortPackageJsonPlugin = false;
   let hasSveltePlugin = false;
+  let hasEmberPlugin = false;
   for (const [key, value] of Object.entries(prettierConfig ?? {})) {
     // Handle plugins - check for known plugins and warn about others
     if (key === "plugins" && Array.isArray(value)) {
@@ -70,6 +71,8 @@ export async function runMigratePrettier() {
           hasSortPackageJsonPlugin = true;
         } else if (plugin === "prettier-plugin-svelte") {
           hasSveltePlugin = true;
+        } else if (plugin === "prettier-plugin-ember-template-tag") {
+          hasEmberPlugin = true;
         } else if (typeof plugin === "string") {
           console.error(`  - plugins: "${plugin}" is not supported, skipping...`);
         } else {
@@ -98,8 +101,11 @@ export async function runMigratePrettier() {
       continue;
     }
 
-    // Skip plugin-specific options - handled separately
-    if (key.startsWith("tailwind") || key.startsWith("svelte")) {
+    // Skip plugin-specific options - handled separately.
+    // `tailwind*`/`svelte*` are namespaced by their plugin, so a prefix is safe.
+    // Ember's option keys (`templateExportDefault`/`templateSingleQuote`) are NOT
+    // ember-namespaced, so match them precisely to avoid dropping unrelated `template*` keys.
+    if (key.startsWith("tailwind") || key.startsWith("svelte") || key in EMBER_OPTION_MAPPING) {
       continue;
     }
 
@@ -137,6 +143,10 @@ export async function runMigratePrettier() {
   if (hasSveltePlugin) {
     oxfmtrc.svelte = migrateMappedOptions(prettierConfig!, SVELTE_OPTION_MAPPING);
     console.log("Migrated prettier-plugin-svelte options to svelte");
+  }
+  if (hasEmberPlugin) {
+    oxfmtrc.ember = migrateMappedOptions(prettierConfig!, EMBER_OPTION_MAPPING);
+    console.log("Migrated prettier-plugin-ember-template-tag options to ember");
   }
 
   // Migrate `ignorePatterns` from `.prettierignore`
@@ -225,6 +235,11 @@ const SVELTE_OPTION_MAPPING: Record<string, string> = {
   allowShorthand: "svelteAllowShorthand",
   indentScriptAndStyle: "svelteIndentScriptAndStyle",
   sortOrder: "svelteSortOrder",
+};
+
+const EMBER_OPTION_MAPPING: Record<string, string> = {
+  templateExportDefault: "templateExportDefault",
+  templateSingleQuote: "templateSingleQuote",
 };
 
 function migrateMappedOptions(

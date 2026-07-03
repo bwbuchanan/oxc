@@ -12,6 +12,22 @@ const x = 1;
 --------------------"
 `;
 
+exports[`LSP formatting > basic formatting > should handle format/test.gjs 1`] = `
+"--- URI -----------
+file://<fixture>/format/test.gjs
+--- BEFORE ---------
+export const Greeting = <template>
+  <p>Hello,   {{@name}}!</p>
+</template>;
+
+--- AFTER ----------
+export const Greeting = <template>
+  <p>Hello,   {{@name}}!</p>
+</template>;
+
+--------------------"
+`;
+
 exports[`LSP formatting > basic formatting > should handle format/test.json 1`] = `
 "--- URI -----------
 file://<fixture>/format/test.json
@@ -88,6 +104,23 @@ file://<fixture>/format/test.vue
 <script>
 const x = 1;
 </script>
+
+--------------------"
+`;
+
+exports[`LSP formatting > config options > should apply config from config-ember/test.gjs 1`] = `
+"--- URI -----------
+file://<fixture>/config-ember/test.gjs
+--- BEFORE ---------
+export const Greeting = <template>
+  <p>Hello,   {{@name}}!</p>
+</template>;
+
+--- AFTER ----------
+export const Greeting = <template>
+  <p>Hello,
+    {{@name}}!</p>
+</template>;
 
 --------------------"
 `;

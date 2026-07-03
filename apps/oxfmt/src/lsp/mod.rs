@@ -33,6 +33,8 @@ fn get_file_extension_from_language_id(language_id: &LanguageId) -> Option<&'sta
         "less" => Some("less"),
         "vue" => Some("vue"),
         "svelte" => Some("svelte"),
+        "glimmer-js" => Some("gjs"),
+        "glimmer-ts" => Some("gts"),
         "yaml" => Some("yaml"),
         "angular" => Some("component.html"),
         _ => None,
@@ -102,5 +104,18 @@ mod test {
         let result = create_fake_file_path_from_language_id(&language_id, &root, &uri).unwrap();
         assert!(result.extension().unwrap() == "jsonc");
         assert!(result.starts_with(&root));
+    }
+
+    #[test]
+    fn test_create_fake_file_path_for_ember_language_ids() {
+        let root = std::env::temp_dir();
+        let uri = Uri::from_str("untitled://Untitled-1").unwrap();
+
+        for (language_id, expected_extension) in [("glimmer-js", "gjs"), ("glimmer-ts", "gts")] {
+            let language_id = LanguageId::new(language_id.to_string());
+            let result = create_fake_file_path_from_language_id(&language_id, &root, &uri).unwrap();
+            assert_eq!(result.extension().unwrap(), expected_extension);
+            assert!(result.starts_with(&root));
+        }
     }
 }

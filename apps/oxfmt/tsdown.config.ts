@@ -33,6 +33,9 @@ export default defineConfig({
       "prettier-plugin-marko",
       // prettier-plugin-svelte's peer dependency; must be installed by the user
       "svelte/compiler",
+      // prettier-plugin-ember-template-tag's dependency; must be installed by the user
+      // (loads a `.wasm` binary, hard to bundle)
+      "content-tag",
     ],
     alwaysBundle: [
       // Bundle it to control version
@@ -46,6 +49,7 @@ export default defineConfig({
       "prettier-plugin-tailwindcss",
       "prettier-plugin-tailwindcss/sorter",
       "prettier-plugin-svelte",
+      "prettier-plugin-ember-template-tag",
 
       // Cannot bundle: `cli-worker.js` runs in separate thread and can't resolve bundled chunks
       // Be sure to add it to "dependencies" in `npm/oxfmt/package.json`!
@@ -58,12 +62,15 @@ export default defineConfig({
   inputOptions: {
     resolve: {
       alias: {
-        // NOTE: `prettier-plugin-svelte` is written in CJS,
+        // NOTE: `prettier-plugin-svelte` and `prettier-plugin-ember-template-tag` are written in CJS,
         // and tsdown(rolldown) does not deduplicate CJS imports with the ESM imports.
-        // So we need to alias it to the ESM version to avoid duplicates.
+        // So we need to alias them to the ESM version to avoid duplicates.
         prettier: require.resolve("prettier").replace("index.cjs", "index.mjs"),
         "prettier/doc": require.resolve("prettier/doc").replace(".js", ".mjs"),
         "prettier/plugins/babel": require.resolve("prettier/plugins/babel").replace(".js", ".mjs"),
+        "prettier/plugins/estree": require
+          .resolve("prettier/plugins/estree")
+          .replace(".js", ".mjs"),
       },
     },
   },

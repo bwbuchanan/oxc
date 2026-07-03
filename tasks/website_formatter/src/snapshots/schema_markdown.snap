@@ -53,8 +53,48 @@ type: `"auto" | "off"`
 
 Control whether to format embedded parts (For example, CSS-in-JS, or JS-in-Vue, etc.) in the file.
 
-- Languages: JS, JSX, TS, TSX, HTML, Vue, Angular, Svelte, Markdown, MDX (languages with embedded code)
+- Languages: JS, JSX, TS, TSX, HTML, Vue, Angular, Svelte, Markdown, MDX, Ember (languages with embedded code)
 - Default: `"auto"`
+
+
+## ember
+
+type: `object | boolean`
+
+
+Options for `prettier-plugin-ember-template-tag`.
+
+Pass `true` or an object to enable `.gjs`/`.gts` (Ember/Glimmer) file formatting,
+or `false` (handy in overrides) / omit to disable.
+Setting `true` resets to defaults — any options inherited from a parent scope are dropped.
+
+NOTE: `prettier-plugin-ember-template-tag` requires the `content-tag` package at runtime,
+but Oxfmt does NOT bundle or auto-install it.
+You must install `content-tag` yourself in your project, formatting will fail at runtime otherwise.
+
+- Languages: Ember Template Tag (gjs, gts)
+- Default: Disabled
+
+
+### ember.templateExportDefault
+
+type: `boolean`
+
+
+Whether to wrap top-level standalone `<template>` tags in `export default`.
+
+- Default: `false`
+
+
+### ember.templateSingleQuote
+
+type: `boolean`
+
+
+Whether to use single quotes instead of double quotes inside `<template>` tags.
+Falls back to the top-level `singleQuote` option when unset.
+
+- Default: unset
 
 
 ## endOfLine
@@ -78,7 +118,7 @@ type: `"css" | "strict" | "ignore"`
 
 Specify the global whitespace sensitivity for HTML, Vue, Angular, and Handlebars.
 
-- Languages: HTML, Angular, Vue, Handlebars, Svelte
+- Languages: HTML, Angular, Vue, Handlebars, Svelte, Ember
 - Default: `"css"`
 
 
@@ -354,8 +394,48 @@ type: `"auto" | "off"`
 
 Control whether to format embedded parts (For example, CSS-in-JS, or JS-in-Vue, etc.) in the file.
 
-- Languages: JS, JSX, TS, TSX, HTML, Vue, Angular, Svelte, Markdown, MDX (languages with embedded code)
+- Languages: JS, JSX, TS, TSX, HTML, Vue, Angular, Svelte, Markdown, MDX, Ember (languages with embedded code)
 - Default: `"auto"`
+
+
+##### overrides[n].options.ember
+
+type: `object | boolean`
+
+
+Options for `prettier-plugin-ember-template-tag`.
+
+Pass `true` or an object to enable `.gjs`/`.gts` (Ember/Glimmer) file formatting,
+or `false` (handy in overrides) / omit to disable.
+Setting `true` resets to defaults — any options inherited from a parent scope are dropped.
+
+NOTE: `prettier-plugin-ember-template-tag` requires the `content-tag` package at runtime,
+but Oxfmt does NOT bundle or auto-install it.
+You must install `content-tag` yourself in your project, formatting will fail at runtime otherwise.
+
+- Languages: Ember Template Tag (gjs, gts)
+- Default: Disabled
+
+
+###### overrides[n].options.ember.templateExportDefault
+
+type: `boolean`
+
+
+Whether to wrap top-level standalone `<template>` tags in `export default`.
+
+- Default: `false`
+
+
+###### overrides[n].options.ember.templateSingleQuote
+
+type: `boolean`
+
+
+Whether to use single quotes instead of double quotes inside `<template>` tags.
+Falls back to the top-level `singleQuote` option when unset.
+
+- Default: unset
 
 
 ##### overrides[n].options.endOfLine
@@ -379,7 +459,7 @@ type: `"css" | "strict" | "ignore"`
 
 Specify the global whitespace sensitivity for HTML, Vue, Angular, and Handlebars.
 
-- Languages: HTML, Angular, Vue, Handlebars, Svelte
+- Languages: HTML, Angular, Vue, Handlebars, Svelte, Ember
 - Default: `"css"`
 
 
@@ -625,7 +705,7 @@ Use single quotes instead of double quotes.
 
 For JSX, you can set the `jsxSingleQuote` option.
 
-- Languages: JS, JSX, TS, TSX, CSS, Less, SCSS, Markdown, MDX, YAML, Handlebars, Svelte
+- Languages: JS, JSX, TS, TSX, CSS, Less, SCSS, Markdown, MDX, YAML, Handlebars, Svelte, Ember
 - Default: `false`
 - Overrides `.editorconfig.quote_type`
 
@@ -1170,7 +1250,7 @@ Use single quotes instead of double quotes.
 
 For JSX, you can set the `jsxSingleQuote` option.
 
-- Languages: JS, JSX, TS, TSX, CSS, Less, SCSS, Markdown, MDX, YAML, Handlebars, Svelte
+- Languages: JS, JSX, TS, TSX, CSS, Less, SCSS, Markdown, MDX, YAML, Handlebars, Svelte, Ember
 - Default: `false`
 - Overrides `.editorconfig.quote_type`
 

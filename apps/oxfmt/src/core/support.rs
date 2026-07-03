@@ -71,12 +71,14 @@ pub fn classify_file_kind(path: Arc<Path>) -> Option<FileKind> {
             let supports_tailwind = TAILWIND_PARSERS.contains(parser_name);
             let supports_oxfmt = OXFMT_PARSERS.contains(parser_name);
             let supports_svelte = SVELTE_PARSERS.contains(parser_name);
+            let supports_ember = EMBER_PARSERS.contains(parser_name);
             return Some(FileKind::ExternalFormatter {
                 path,
                 parser_name,
                 supports_tailwind,
                 supports_oxfmt,
                 supports_svelte,
+                supports_ember,
             });
         }
     }
@@ -105,7 +107,7 @@ pub enum FileKind {
     OxfmtToml { path: Arc<Path> },
     /// Files formatted by external formatter (Prettier).
     ///
-    /// `supports_tailwind` / `supports_oxfmt` / `supports_svelte` are capability
+    /// `supports_tailwind` / `supports_oxfmt` / `supports_svelte` / `supports_ember` are capability
     /// flags that say "this file kind CAN use the corresponding plugin".
     /// Whether the plugin is actually activated is decided at the format step by resolved config.
     /// Only available with the `napi` feature; without it, the classifier rejects such files.
@@ -116,6 +118,7 @@ pub enum FileKind {
         supports_tailwind: bool,
         supports_oxfmt: bool,
         supports_svelte: bool,
+        supports_ember: bool,
     },
 }
 
@@ -146,6 +149,11 @@ impl FileKind {
             && !config.is_svelte_enabled()
         {
             return Some("svelte");
+        }
+        if let Self::ExternalFormatter { parser_name: "ember-template-tag", .. } = self
+            && !config.is_ember_enabled()
+        {
+            return Some("ember");
         }
         None
     }
@@ -182,6 +190,15 @@ static OXFMT_PARSERS: phf::Set<&'static str> = phf_set! {
 #[cfg(feature = "napi")]
 static SVELTE_PARSERS: phf::Set<&'static str> = phf_set! {
     "svelte",
+    "markdown",
+    "mdx",
+};
+
+/// Parsers(files) that benefit from `prettier-plugin-ember-template-tag`.
+/// `.gjs`/`.gts` are the primary targets; `markdown`/`mdx` allow ` ```gjs ` code blocks.
+#[cfg(feature = "napi")]
+static EMBER_PARSERS: phf::Set<&'static str> = phf_set! {
+    "ember-template-tag",
     "markdown",
     "mdx",
 };
@@ -410,6 +427,12 @@ fn get_external_parser_name(file_name: &str, extension: Option<&str>) -> Option<
     }
     if extension == Some("mjml") {
         return Some("mjml");
+    }
+    // NOTE: `.gjs`/`.gts` (Ember/Glimmer template tag) files are recognized here,
+    // but actual formatting is gated by `ResolveOutcome::MissingPlugin`
+    // (requires `ember: {}` in resolved config), same as `.svelte`.
+    if extension == Some("gjs") || extension == Some("gts") {
+        return Some("ember-template-tag");
     }
 
     // Handlebars
@@ -645,6 +668,9 @@ mod tests {
             // Handlebars
             ("template.handlebars", Some("glimmer")),
             ("partial.hbs", Some("glimmer")),
+            // Ember/Glimmer template tag
+            ("Component.gjs", Some("ember-template-tag")),
+            ("Component.gts", Some("ember-template-tag")),
             // Markdown
             ("README", Some("markdown")),
             ("contents.lr", Some("markdown")),

@@ -1,0 +1,36 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Ember support > Basic > should format \`.gjs\` with \`ember: {}\` (defaults) 1`] = `
+"import Component from "@glimmer/component";
+
+export default class ExampleComponent extends Component {
+  get myGetter() {
+    return { foo: 1, bar: 2 };
+  }
+
+  <template>
+    <div class="my-content">
+      <div class="other-div">
+        {{this.myGetter.foo}}
+      </div>
+    </div>
+  </template>
+}
+"
+`;
+
+exports[`Ember support > Basic > should format \`.gts\` with \`ember: {}\` (defaults) 1`] = `
+"import Component from "@glimmer/component";
+
+interface Signature {
+  Args: { name: string };
+}
+
+export default class Hello extends Component<Signature> {
+  <template>
+    <p>Hello,
+      {{@name}}!</p>
+  </template>
+}
+"
+`;

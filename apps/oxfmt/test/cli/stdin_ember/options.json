@@ -1,0 +1,10 @@
+[
+  {
+    "args": ["--stdin-filepath", "Counter.gjs", "--config", "./fmt-with-ember.json"],
+    "stdin": "input.gjs"
+  },
+  {
+    "args": ["--stdin-filepath", "Counter.gjs", "--config", "./fmt-without-ember.json"],
+    "stdin": "input.gjs"
+  }
+]

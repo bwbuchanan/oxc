@@ -92,7 +92,7 @@ pub struct FormatConfig {
     ///
     /// For JSX, you can set the `jsxSingleQuote` option.
     ///
-    /// - Languages: JS, JSX, TS, TSX, CSS, Less, SCSS, Markdown, MDX, YAML, Handlebars, Svelte
+    /// - Languages: JS, JSX, TS, TSX, CSS, Less, SCSS, Markdown, MDX, YAML, Handlebars, Svelte, Ember
     /// - Default: `false`
     /// - Overrides `.editorconfig.quote_type`
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -177,7 +177,7 @@ pub struct FormatConfig {
 
     /// Control whether to format embedded parts (For example, CSS-in-JS, or JS-in-Vue, etc.) in the file.
     ///
-    /// - Languages: JS, JSX, TS, TSX, HTML, Vue, Angular, Svelte, Markdown, MDX (languages with embedded code)
+    /// - Languages: JS, JSX, TS, TSX, HTML, Vue, Angular, Svelte, Markdown, MDX, Ember (languages with embedded code)
     /// - Default: `"auto"`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embedded_language_formatting: Option<EmbeddedLanguageFormattingConfig>,
@@ -197,7 +197,7 @@ pub struct FormatConfig {
     pub prose_wrap: Option<ProseWrapConfig>,
     /// Specify the global whitespace sensitivity for HTML, Vue, Angular, and Handlebars.
     ///
-    /// - Languages: HTML, Angular, Vue, Handlebars, Svelte
+    /// - Languages: HTML, Angular, Vue, Handlebars, Svelte, Ember
     /// - Default: `"css"`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub html_whitespace_sensitivity: Option<HtmlWhitespaceSensitivityConfig>,
@@ -285,6 +285,21 @@ pub struct FormatConfig {
     /// - Default: Disabled
     #[serde(skip_serializing_if = "Option::is_none")]
     pub svelte: Option<SvelteUserConfig>,
+
+    /// Options for `prettier-plugin-ember-template-tag`.
+    ///
+    /// Pass `true` or an object to enable `.gjs`/`.gts` (Ember/Glimmer) file formatting,
+    /// or `false` (handy in overrides) / omit to disable.
+    /// Setting `true` resets to defaults — any options inherited from a parent scope are dropped.
+    ///
+    /// NOTE: `prettier-plugin-ember-template-tag` requires the `content-tag` package at runtime,
+    /// but Oxfmt does NOT bundle or auto-install it.
+    /// You must install `content-tag` yourself in your project, formatting will fail at runtime otherwise.
+    ///
+    /// - Languages: Ember Template Tag (gjs, gts)
+    /// - Default: Disabled
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ember: Option<EmberUserConfig>,
 }
 
 impl FormatConfig {
@@ -294,6 +309,14 @@ impl FormatConfig {
     /// disabled when unset or `false`.
     pub fn is_svelte_enabled(&self) -> bool {
         matches!(self.svelte, Some(SvelteUserConfig::Bool(true) | SvelteUserConfig::Object(_)))
+    }
+
+    /// Whether `prettier-plugin-ember-template-tag` is enabled by this config.
+    ///
+    /// Enabled when `ember` is set to `true` or an object;
+    /// disabled when unset or `false`.
+    pub fn is_ember_enabled(&self) -> bool {
+        matches!(self.ember, Some(EmberUserConfig::Bool(true) | EmberUserConfig::Object(_)))
     }
 
     /// Whether Tailwind class sorting is enabled by this config.
@@ -866,6 +889,41 @@ pub struct SvelteConfig {
     /// - Default: `true`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indent_script_and_style: Option<bool>,
+}
+
+// ---
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum EmberUserConfig {
+    Bool(bool),
+    Object(EmberConfig),
+}
+
+impl EmberUserConfig {
+    pub fn into_config(self) -> Option<EmberConfig> {
+        match self {
+            Self::Bool(true) => Some(EmberConfig::default()),
+            Self::Bool(false) => None,
+            Self::Object(config) => Some(config),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EmberConfig {
+    /// Whether to wrap top-level standalone `<template>` tags in `export default`.
+    ///
+    /// - Default: `false`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template_export_default: Option<bool>,
+    /// Whether to use single quotes instead of double quotes inside `<template>` tags.
+    /// Falls back to the top-level `singleQuote` option when unset.
+    ///
+    /// - Default: unset
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template_single_quote: Option<bool>,
 }
 
 // ---
