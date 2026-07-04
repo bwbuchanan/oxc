@@ -1,0 +1,14 @@
+{
+  "plugins": ["import"],
+  "rules": {
+    "import/no-cycle": "error"
+  },
+  "overrides": [
+    {
+      "files": ["**/*.custom"],
+      "languageOptions": {
+        "parser": "./parser.mjs"
+      }
+    }
+  ]
+}

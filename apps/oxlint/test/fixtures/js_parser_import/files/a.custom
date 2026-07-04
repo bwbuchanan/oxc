@@ -1,0 +1,5 @@
+// Cycle between two files parsed by the custom parser: a.custom <-> b.custom.
+// `import/no-cycle` can only detect it if these files take part in the module graph.
+import { b } from "./b.custom";
+
+export const a = `A ${b}`;

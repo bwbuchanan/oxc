@@ -12,7 +12,7 @@ use indexmap::IndexSet;
 use rayon::iter::ParallelDrainRange;
 use rayon::{
     Scope,
-    iter::IntoParallelRefIterator,
+    iter::{IntoParallelIterator, IntoParallelRefIterator},
     prelude::{ParallelIterator, ParallelSliceMut},
 };
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
@@ -75,6 +75,22 @@ struct ModuleProcessOutput<'alloc_pool> {
     /// than `Path` - go checkout their source code.
     path: Arc<OsStr>,
     processed_module: ProcessedModule<'alloc_pool>,
+}
+
+/// Per-file state for a file parsed by an external (JS) parser.
+///
+/// Carried between the JS parse ([`Runtime::collect_js_parser_modules`], which must happen
+/// before the module graph is built, because the shadow source is derived from the parser's
+/// AST) and the shadow lint + reporting (which happens after, so the module record resolved
+/// by the graph can be used - see [`Runtime::lint_shadow_source`]).
+struct JsParserModule {
+    path: Arc<OsStr>,
+    /// Original source text. `None` if the file could not be read (the error is in `messages`).
+    source_text: Option<String>,
+    /// Messages from external (JS plugin) rules.
+    messages: Vec<Message>,
+    directives: Option<DisableDirectives>,
+    shadow: Option<ShadowLintInput>,
 }
 
 /// A module processed from a path
@@ -321,6 +337,17 @@ impl Runtime {
         })
     }
 
+    /// Source type for parsing a shadow source (see the `shadow_source` module docs).
+    ///
+    /// `SourceType::from_path` fails for custom extensions (e.g. `.gts`). Default to
+    /// TypeScript - a superset of JavaScript for parsing purposes.
+    fn shadow_source_type(path: &Path) -> SourceType {
+        SourceType::from_path(path).map_or_else(
+            |_| SourceType::ts(),
+            |st| if st.is_javascript() { st.with_jsx(true) } else { st },
+        )
+    }
+
     fn get_source_type_and_text<'a>(
         file_system: &(dyn RuntimeFileSystem + Sync + Send),
         path: &Path,
@@ -356,6 +383,10 @@ impl Runtime {
     ///
     /// `on_module_to_lint` is called for each entry modules in `paths` when it's ready for linting,
     /// which means all its dependencies are resolved if import plugin is enabled.
+    ///
+    /// `js_parser_shadows` maps paths of files parsed by an external (JS) parser to their
+    /// shadow source. Those paths take part in the module graph as graph-only modules
+    /// (see [`Runtime::process_path_to_module`]); `on_module_to_lint` is never called for them.
     fn resolve_modules<'a>(
         &'a self,
         file_system: &'a (dyn RuntimeFileSystem + Sync + Send),
@@ -363,12 +394,19 @@ impl Runtime {
         scope: &Scope<'a>,
         check_syntax_errors: bool,
         tx_error: Option<&'a DiagnosticSender>,
+        js_parser_shadows: Option<&'a FxHashMap<Arc<OsStr>, &'a str>>,
         on_module_to_lint: impl Fn(&'a Self, ModuleToLint) + Send + Sync + Clone + 'a,
     ) {
         if self.resolver.is_none() {
             paths.par_iter().for_each(|path| {
-                let output =
-                    self.process_path(file_system, paths, path, check_syntax_errors, tx_error);
+                let output = self.process_path(
+                    file_system,
+                    paths,
+                    path,
+                    check_syntax_errors,
+                    tx_error,
+                    js_parser_shadows,
+                );
                 let Some(entry) =
                     ModuleToLint::from_processed_module(output.path, output.processed_module)
                 else {
@@ -469,6 +507,7 @@ impl Runtime {
                                 &path,
                                 check_syntax_errors,
                                 tx_error,
+                                js_parser_shadows,
                             ))
                             .unwrap();
                     });
@@ -509,6 +548,7 @@ impl Runtime {
                                             &dep_path,
                                             check_syntax_errors,
                                             tx_error,
+                                            js_parser_shadows,
                                         ))
                                         .unwrap();
                                 }
@@ -610,8 +650,9 @@ impl Runtime {
         diff_manager: &Arc<DiffManager>,
         rule_timing_store: Option<&RuleTimingStore>,
     ) {
-        // Files with an external (JS) parser are parsed and linted entirely on JS side.
-        // They are linted separately, and don't take part in the module graph.
+        // Files with an external (JS) parser are parsed on JS side, where external
+        // (JS plugin) rules run on them. Native rules run on their shadow sources after
+        // the module graph is built (`finish_js_parser_modules` below).
         // Only walk overrides per-file when some override actually configures a parser;
         // otherwise every path is a native-parser path (skips the per-file glob walk).
         let (js_parser_paths, paths): (Vec<_>, Vec<_>) =
@@ -621,16 +662,35 @@ impl Runtime {
                 (Vec::new(), paths)
             };
 
-        if !js_parser_paths.is_empty() {
+        let js_parser_modules = if js_parser_paths.is_empty() {
+            vec![]
+        } else {
             // Dedupe, same as `paths_set` below for the native path.
             // Overlapping input paths can yield the same file more than once.
             let js_parser_paths: IndexSet<Arc<OsStr>, FxBuildHasher> =
                 js_parser_paths.into_iter().collect();
-            self.run_with_js_parser(file_system, &js_parser_paths, tx_error, diff_manager);
-        }
+            self.collect_js_parser_modules(file_system, &js_parser_paths)
+        };
 
-        self.modules_by_path.pin().reserve(paths.len());
-        let paths_set: IndexSet<Arc<OsStr>, FxBuildHasher> = paths.into_iter().collect();
+        self.modules_by_path.pin().reserve(paths.len() + js_parser_modules.len());
+        let mut paths_set: IndexSet<Arc<OsStr>, FxBuildHasher> = paths.into_iter().collect();
+
+        // When the import plugin is enabled, files parsed by an external (JS) parser take
+        // part in the module graph as graph-only modules built from their shadow sources,
+        // so cross-file rules see them and their dependencies (in both directions: a file
+        // importing them, and their own imports).
+        let js_parser_shadows: Option<FxHashMap<Arc<OsStr>, &str>> = (self.resolver.is_some()
+            && !js_parser_modules.is_empty())
+        .then(|| {
+            let shadows: FxHashMap<Arc<OsStr>, &str> = js_parser_modules
+                .iter()
+                .filter_map(|module| {
+                    Some((Arc::clone(&module.path), module.shadow.as_ref()?.source_text.as_str()))
+                })
+                .collect();
+            paths_set.extend(shadows.keys().cloned());
+            shadows
+        });
 
         rayon::scope(|scope| {
             self.resolve_modules(
@@ -639,6 +699,7 @@ impl Runtime {
                 scope,
                 true,
                 Some(tx_error),
+                js_parser_shadows.as_ref(),
                 move |me, mut module_to_lint| {
                     module_to_lint.content.with_dependent_mut(|allocator_guard, dep| {
                         // If there are fixes, we will accumulate all of them and write to the file at the end.
@@ -759,62 +820,117 @@ impl Runtime {
                 },
             );
         });
+
+        // Now the module graph is complete: run native rules on the shadow sources of
+        // files parsed by an external (JS) parser, and report their diagnostics.
+        if !js_parser_modules.is_empty() {
+            self.finish_js_parser_modules(file_system, js_parser_modules, tx_error, diff_manager);
+        }
     }
 
-    /// Lint files which are parsed by an external (JS) parser.
+    /// Parse files which use an external (JS) parser, and run external (JS plugin) rules on them.
     ///
-    /// These files are parsed on JS side by the parser configured in `languageOptions.parser`,
-    /// and only external (JS plugin) rules run on them.
-    fn run_with_js_parser(
+    /// These files are parsed on JS side by the parser configured in `languageOptions.parser`.
+    /// Native rules do NOT run here: they run later, on each file's shadow source, after the
+    /// module graph is built - so cross-file rules see resolved modules (see
+    /// [`Runtime::lint_shadow_source`]). The returned per-file state carries everything
+    /// needed for that second stage.
+    fn collect_js_parser_modules(
         &self,
         file_system: &(dyn RuntimeFileSystem + Sync + Send),
         paths: &IndexSet<Arc<OsStr>, FxBuildHasher>,
+    ) -> Vec<JsParserModule> {
+        paths
+            .par_iter()
+            .map(|path| {
+                let path_ref = Path::new(path);
+
+                let allocator_guard = self.allocator_pool.get();
+                let source_text = match file_system.read_to_arena_str(path_ref, &allocator_guard) {
+                    Ok(source_text) => source_text,
+                    Err(err) => {
+                        return JsParserModule {
+                            path: Arc::clone(path),
+                            source_text: None,
+                            messages: vec![Message::new(
+                                OxcDiagnostic::error(format!(
+                                    "Failed to open file {} with error \"{err}\"",
+                                    path_ref.display()
+                                )),
+                                PossibleFixes::None,
+                            )],
+                            directives: None,
+                            shadow: None,
+                        };
+                    }
+                };
+
+                let (messages, directives, shadow) =
+                    self.linter.run_with_js_parser(path_ref, source_text);
+
+                JsParserModule {
+                    path: Arc::clone(path),
+                    source_text: Some(source_text.to_string()),
+                    messages,
+                    directives,
+                    shadow,
+                }
+            })
+            .collect()
+    }
+
+    /// Finish linting files which are parsed by an external (JS) parser: run native rules
+    /// on each file's shadow source (with the module record resolved by the module graph,
+    /// if it was built), then apply fixes and report diagnostics.
+    ///
+    /// External (JS plugin) rules already ran in [`Runtime::collect_js_parser_modules`];
+    /// their messages are in each [`JsParserModule`].
+    fn finish_js_parser_modules(
+        &self,
+        file_system: &(dyn RuntimeFileSystem + Sync + Send),
+        modules: Vec<JsParserModule>,
         tx_error: &DiagnosticSender,
         diff_manager: &Arc<DiffManager>,
     ) {
-        paths.par_iter().for_each(|path| {
-            let path = Path::new(path);
+        modules.into_par_iter().for_each(|module| {
+            let JsParserModule { path, source_text, mut messages, directives, shadow } = module;
+            let path = Path::new(&path);
 
-            let allocator_guard = self.allocator_pool.get();
-            let source_text = match file_system.read_to_arena_str(path, &allocator_guard) {
-                Ok(source_text) => source_text,
-                Err(err) => {
-                    tx_error
-                        .send(vec![Error::new(OxcDiagnostic::error(format!(
-                            "Failed to open file {} with error \"{err}\"",
-                            path.display()
-                        )))])
-                        .unwrap();
-                    return;
-                }
+            let Some(source_text) = source_text else {
+                // The file could not be read; report the error built in
+                // `collect_js_parser_modules`.
+                let errors = messages
+                    .into_iter()
+                    .map(|message| Error::new(OxcDiagnostic::from(message)))
+                    .collect();
+                tx_error.send(errors).unwrap();
+                return;
             };
-
-            let (mut messages, disable_directives, shadow_lint_input) =
-                self.linter.run_with_js_parser(path, source_text);
 
             // Run native rules on the shadow source (must happen before the directives are
             // moved into the map below, so "used" markers from the native run are merged in).
-            if let Some(shadow_lint_input) = &shadow_lint_input {
+            if let Some(shadow) = &shadow {
+                let allocator_guard = self.allocator_pool.get();
                 messages.extend(self.lint_shadow_source(
                     path,
-                    source_text,
-                    shadow_lint_input,
-                    disable_directives.as_ref(),
+                    &source_text,
+                    shadow,
+                    directives.as_ref(),
                     &allocator_guard,
                 ));
             }
 
             // Store the disable directives for this file, so unused directives can be
             // reported, same as the native path.
-            if let Some(disable_directives) = disable_directives {
+            if let Some(directives) = directives {
                 self.disable_directives_map
                     .lock()
                     .expect("disable_directives_map mutex poisoned")
-                    .insert(path.to_path_buf(), disable_directives);
+                    .insert(path.to_path_buf(), directives);
             }
 
             if self.linter.options().fix.is_some() {
-                let fix_result = Fixer::new(source_text, messages, None).fix();
+                let fix_result = Fixer::new(&source_text, messages, None).fix();
                 if fix_result.fixed
                     && let Err(error) = file_system.write_file(path, &fix_result.fixed_code)
                 {
@@ -835,7 +951,7 @@ impl Runtime {
             if !messages.is_empty() {
                 let errors = messages.into_iter().map(Into::into).collect();
                 let diagnostics =
-                    DiagnosticService::wrap_diagnostics(&self.cwd, path, source_text, errors);
+                    DiagnosticService::wrap_diagnostics(&self.cwd, path, &source_text, errors);
                 tx_error.send(diagnostics).unwrap();
             }
         });
@@ -864,8 +980,10 @@ impl Runtime {
     /// confusing false positives. The file is then linted by JS plugin rules only,
     /// the same as before shadow linting existed.
     ///
-    /// Note: files linted through this path don't take part in the module graph,
-    /// so native rules requiring cross-file module info see no loaded modules.
+    /// When the import plugin is enabled, the file was already fed into the module graph
+    /// through its shadow source (see `process_path_to_module`), and the graph-resolved
+    /// module record is used here, so native rules requiring cross-file module info see
+    /// the file's loaded modules.
     fn lint_shadow_source<'a>(
         &self,
         path: &Path,
@@ -879,13 +997,9 @@ impl Runtime {
         // pool with one allocator per thread, so a nested `get()` would exhaust it.
         allocator: &'a Allocator,
     ) -> Vec<Message> {
-        // `SourceType::from_path` fails for custom extensions (e.g. `.gts`). Default to
-        // TypeScript - a superset of JavaScript for parsing purposes. If the shadow source
-        // doesn't parse with this source type, native linting is skipped below.
-        let source_type = SourceType::from_path(path).map_or_else(
-            |_| SourceType::ts(),
-            |st| if st.is_javascript() { st.with_jsx(true) } else { st },
-        );
+        // If the shadow source doesn't parse with this source type, native linting is
+        // skipped below.
+        let source_type = Self::shadow_source_type(path);
 
         let Ok((record, semantic, parser_tokens)) =
             self.process_source_section(path, allocator, &shadow.source_text, source_type, false)
@@ -893,9 +1007,22 @@ impl Runtime {
             return vec![];
         };
 
+        // Prefer the module record resolved by the module graph, present when the import
+        // plugin is enabled and the file was fed into `resolve_modules` (see
+        // `process_path_to_module`): its `loaded_modules` is populated, so cross-file
+        // rules (import plugin) see the file's dependencies. The record from the parse
+        // above is the fallback when the module graph is not in play. Both records are
+        // built from the same shadow source, so they are interchangeable otherwise.
+        let module_record = self
+            .modules_by_path
+            .pin()
+            .get(path.as_os_str())
+            .and_then(|records| records.last())
+            .map_or(record.module_record, Arc::clone);
+
         let context_sub_host = ContextSubHost::new(
             semantic,
-            record.module_record,
+            module_record,
             0,
             ContextSubHostOptions {
                 parser_tokens,
@@ -987,9 +1114,10 @@ impl Runtime {
     ) -> Vec<Message> {
         use std::sync::Mutex;
 
-        // Files with an external (JS) parser are parsed and linted entirely on JS side,
-        // same as in `run_impl`. Only walk overrides per-file when some override actually
-        // configures a parser; otherwise every path is a native-parser path.
+        // Files with an external (JS) parser are parsed on JS side, same as in `run_impl`.
+        // Native rules run on their shadow sources after the module graph is built (below).
+        // Only walk overrides per-file when some override actually configures a parser;
+        // otherwise every path is a native-parser path.
         let (js_parser_paths, paths): (Vec<_>, Vec<_>) =
             if self.linter.has_external_parser_overrides() {
                 paths.into_iter().partition(|path| self.linter.has_external_parser(Path::new(path)))
@@ -997,49 +1125,33 @@ impl Runtime {
                 (Vec::new(), paths)
             };
 
-        let mut js_parser_messages = Vec::<Message>::new();
-        for path in &js_parser_paths {
-            let path = Path::new(path);
-            let allocator_guard = self.allocator_pool.get();
-            match file_system.read_to_arena_str(path, &allocator_guard) {
-                Ok(source_text) => {
-                    let (messages, disable_directives, shadow_lint_input) =
-                        self.linter.run_with_js_parser(path, source_text);
-                    js_parser_messages.extend(messages);
-                    // Run native rules on the shadow source (before the directives are
-                    // moved into the map, so "used" markers from the native run are merged in).
-                    if let Some(shadow_lint_input) = &shadow_lint_input {
-                        js_parser_messages.extend(self.lint_shadow_source(
-                            path,
-                            source_text,
-                            shadow_lint_input,
-                            disable_directives.as_ref(),
-                            &allocator_guard,
-                        ));
-                    }
-                    if let Some(disable_directives) = disable_directives {
-                        self.disable_directives_map
-                            .lock()
-                            .expect("disable_directives_map mutex poisoned")
-                            .insert(path.to_path_buf(), disable_directives);
-                    }
-                }
-                Err(err) => {
-                    js_parser_messages.push(Message::new(
-                        OxcDiagnostic::error(format!(
-                            "Failed to open file {} with error \"{err}\"",
-                            path.display()
-                        )),
-                        PossibleFixes::None,
-                    ));
-                }
-            }
-        }
+        let js_parser_modules = if js_parser_paths.is_empty() {
+            vec![]
+        } else {
+            let js_parser_paths: IndexSet<Arc<OsStr>, FxBuildHasher> =
+                js_parser_paths.into_iter().collect();
+            self.collect_js_parser_modules(file_system, &js_parser_paths)
+        };
 
-        self.modules_by_path.pin().reserve(paths.len());
-        let paths_set: IndexSet<Arc<OsStr>, FxBuildHasher> = paths.into_iter().collect();
+        self.modules_by_path.pin().reserve(paths.len() + js_parser_modules.len());
+        let mut paths_set: IndexSet<Arc<OsStr>, FxBuildHasher> = paths.into_iter().collect();
 
-        let messages = Mutex::new(js_parser_messages);
+        // Same as in `run_impl`: with the import plugin enabled, files parsed by an
+        // external (JS) parser take part in the module graph as graph-only modules.
+        let js_parser_shadows: Option<FxHashMap<Arc<OsStr>, &str>> = (self.resolver.is_some()
+            && !js_parser_modules.is_empty())
+        .then(|| {
+            let shadows: FxHashMap<Arc<OsStr>, &str> = js_parser_modules
+                .iter()
+                .filter_map(|module| {
+                    Some((Arc::clone(&module.path), module.shadow.as_ref()?.source_text.as_str()))
+                })
+                .collect();
+            paths_set.extend(shadows.keys().cloned());
+            shadows
+        });
+
+        let messages = Mutex::new(Vec::<Message>::new());
         rayon::scope(|scope| {
             self.resolve_modules(
                 file_system,
@@ -1047,6 +1159,7 @@ impl Runtime {
                 scope,
                 true,
                 None,
+                js_parser_shadows.as_ref(),
                 |me, mut module_to_lint| {
                     module_to_lint.content.with_dependent_mut(
                         |allocator_guard,
@@ -1116,7 +1229,35 @@ impl Runtime {
             );
         });
 
-        messages.into_inner().unwrap()
+        let mut messages = messages.into_inner().unwrap();
+
+        // Now the module graph is complete: run native rules on the shadow sources of
+        // files parsed by an external (JS) parser (same as `finish_js_parser_modules`,
+        // but collecting messages instead of reporting, and without fixes).
+        for module in js_parser_modules {
+            let JsParserModule { path, source_text, messages: js_messages, directives, shadow } =
+                module;
+            let path = Path::new(&path);
+            messages.extend(js_messages);
+            if let (Some(shadow), Some(source_text)) = (&shadow, &source_text) {
+                let allocator_guard = self.allocator_pool.get();
+                messages.extend(self.lint_shadow_source(
+                    path,
+                    source_text,
+                    shadow,
+                    directives.as_ref(),
+                    &allocator_guard,
+                ));
+            }
+            if let Some(directives) = directives {
+                self.disable_directives_map
+                    .lock()
+                    .expect("disable_directives_map mutex poisoned")
+                    .insert(path.to_path_buf(), directives);
+            }
+        }
+
+        messages
     }
 
     pub(super) fn collect_parse_diagnostics(
@@ -1135,6 +1276,7 @@ impl Runtime {
                 scope,
                 true,
                 Some(tx_error),
+                None,
                 |me, mut module_to_lint| {
                     module_to_lint.content.with_dependent_mut(
                         |_allocator_guard,
@@ -1192,6 +1334,7 @@ impl Runtime {
                 scope,
                 check_syntax_errors,
                 Some(tx_error),
+                None,
                 |me, mut module| {
                     module.content.with_dependent_mut(|allocator_guard, ModuleContentDependent {
                         source_text: _,
@@ -1251,9 +1394,17 @@ impl Runtime {
         path: &Arc<OsStr>,
         check_syntax_errors: bool,
         tx_error: Option<&DiagnosticSender>,
+        js_parser_shadows: Option<&FxHashMap<Arc<OsStr>, &str>>,
     ) -> ModuleProcessOutput<'a> {
         let processed_module = self
-            .process_path_to_module(file_system, paths, path, check_syntax_errors, tx_error)
+            .process_path_to_module(
+                file_system,
+                paths,
+                path,
+                check_syntax_errors,
+                tx_error,
+                js_parser_shadows,
+            )
             .unwrap_or_default();
         ModuleProcessOutput { path: Arc::clone(path), processed_module }
     }
@@ -1265,7 +1416,32 @@ impl Runtime {
         path: &Arc<OsStr>,
         check_syntax_errors: bool,
         tx_error: Option<&DiagnosticSender>,
+        js_parser_shadows: Option<&FxHashMap<Arc<OsStr>, &str>>,
     ) -> Option<ProcessedModule<'a>> {
+        // Files parsed by an external (JS) parser enter the module graph through their
+        // shadow source (see the `shadow_source` module docs): same byte length as the
+        // original, with custom syntax replaced in-place by valid JS placeholders.
+        // Import/export statements are ordinary JS syntax and never masked, so the module
+        // record built from the shadow source is complete. These are graph-only modules
+        // (`content: None`): the file itself is linted by the JS parser pipeline
+        // (`collect_js_parser_modules` + `lint_shadow_source`), not via `on_module_to_lint`.
+        if let Some(shadows) = js_parser_shadows
+            && let Some(shadow_source) = shadows.get(path)
+        {
+            let allocator_guard = self.allocator_pool.get();
+            let allocator = &*allocator_guard;
+            let source_text = allocator.alloc_str(shadow_source);
+            let source_type = Self::shadow_source_type(Path::new(path));
+            // Shadow parse failure: skip silently, same policy as `lint_shadow_source` -
+            // the custom parser already accepted the file's syntax.
+            let (record, _, _) = self
+                .process_source_section(Path::new(path), allocator, source_text, source_type, false)
+                .ok()?;
+            let mut section_module_records = SmallVec::new();
+            section_module_records.push(Ok(record));
+            return Some(ProcessedModule { section_module_records, content: None });
+        }
+
         let ext = Path::new(path).extension().and_then(OsStr::to_str)?;
 
         if SourceType::from_path(Path::new(path))
