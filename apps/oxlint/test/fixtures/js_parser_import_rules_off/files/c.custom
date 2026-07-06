@@ -1,0 +1,6 @@
+// Parsed by the toy custom parser (its `import/no-cycle` is disabled by the override).
+// The template literal below becomes a `CustomTemplate` node, so this file can only be
+// fed to the graph via its shadow source.
+import { main } from "./main";
+
+export const c = `C ${main}`;

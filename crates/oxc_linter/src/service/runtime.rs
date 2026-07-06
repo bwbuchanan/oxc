@@ -653,44 +653,12 @@ impl Runtime {
         // Files with an external (JS) parser are parsed on JS side, where external
         // (JS plugin) rules run on them. Native rules run on their shadow sources after
         // the module graph is built (`finish_js_parser_modules` below).
-        // Only walk overrides per-file when some override actually configures a parser;
-        // otherwise every path is a native-parser path (skips the per-file glob walk).
-        let (js_parser_paths, paths): (Vec<_>, Vec<_>) =
-            if self.linter.has_external_parser_overrides() {
-                paths.into_iter().partition(|path| self.linter.has_external_parser(Path::new(path)))
-            } else {
-                (Vec::new(), paths)
-            };
-
-        let js_parser_modules = if js_parser_paths.is_empty() {
-            vec![]
-        } else {
-            // Dedupe, same as `paths_set` below for the native path.
-            // Overlapping input paths can yield the same file more than once.
-            let js_parser_paths: IndexSet<Arc<OsStr>, FxBuildHasher> =
-                js_parser_paths.into_iter().collect();
-            self.collect_js_parser_modules(file_system, &js_parser_paths)
-        };
+        let (paths, js_parser_modules) = self.build_js_parser_modules(file_system, paths);
 
         self.modules_by_path.pin().reserve(paths.len() + js_parser_modules.len());
         let mut paths_set: IndexSet<Arc<OsStr>, FxBuildHasher> = paths.into_iter().collect();
 
-        // When the import plugin is enabled, files parsed by an external (JS) parser take
-        // part in the module graph as graph-only modules built from their shadow sources,
-        // so cross-file rules see them and their dependencies (in both directions: a file
-        // importing them, and their own imports).
-        let js_parser_shadows: Option<FxHashMap<Arc<OsStr>, &str>> = (self.resolver.is_some()
-            && !js_parser_modules.is_empty())
-        .then(|| {
-            let shadows: FxHashMap<Arc<OsStr>, &str> = js_parser_modules
-                .iter()
-                .filter_map(|module| {
-                    Some((Arc::clone(&module.path), module.shadow.as_ref()?.source_text.as_str()))
-                })
-                .collect();
-            paths_set.extend(shadows.keys().cloned());
-            shadows
-        });
+        let js_parser_shadows = self.build_js_parser_shadows(&js_parser_modules, &mut paths_set);
 
         rayon::scope(|scope| {
             self.resolve_modules(
@@ -835,6 +803,62 @@ impl Runtime {
     /// module graph is built - so cross-file rules see resolved modules (see
     /// [`Runtime::lint_shadow_source`]). The returned per-file state carries everything
     /// needed for that second stage.
+    /// Split `paths` into native-parser paths and files parsed by an external (JS) parser,
+    /// and parse the latter on JS side (see [`Runtime::collect_js_parser_modules`]).
+    ///
+    /// Returns the native-parser paths (which continue through the module graph / native lint
+    /// flow) and the parsed [`JsParserModule`]s. The per-file external-parser check is skipped
+    /// entirely when no override configures a parser.
+    fn build_js_parser_modules(
+        &self,
+        file_system: &(dyn RuntimeFileSystem + Sync + Send),
+        paths: Vec<Arc<OsStr>>,
+    ) -> (Vec<Arc<OsStr>>, Vec<JsParserModule>) {
+        let (js_parser_paths, paths): (Vec<_>, Vec<_>) =
+            if self.linter.has_external_parser_overrides() {
+                paths.into_iter().partition(|path| self.linter.has_external_parser(Path::new(path)))
+            } else {
+                (Vec::new(), paths)
+            };
+
+        let js_parser_modules = if js_parser_paths.is_empty() {
+            vec![]
+        } else {
+            // Dedupe, same as `paths_set` for the native path.
+            // Overlapping input paths can yield the same file more than once.
+            let js_parser_paths: IndexSet<Arc<OsStr>, FxBuildHasher> =
+                js_parser_paths.into_iter().collect();
+            self.collect_js_parser_modules(file_system, &js_parser_paths)
+        };
+
+        (paths, js_parser_modules)
+    }
+
+    /// Build the map of shadow sources fed to the module graph, from already-parsed
+    /// [`JsParserModule`]s, adding their paths to `paths_set` so the graph resolves them.
+    ///
+    /// Returns `None` when the import plugin is disabled or there are no such modules (no
+    /// custom-parser files then enter the graph). When the import plugin is enabled, files
+    /// parsed by an external (JS) parser take part in the module graph as graph-only modules
+    /// built from their shadow sources, so cross-file rules see them and their dependencies
+    /// (in both directions: a file importing them, and their own imports).
+    fn build_js_parser_shadows<'a>(
+        &self,
+        js_parser_modules: &'a [JsParserModule],
+        paths_set: &mut IndexSet<Arc<OsStr>, FxBuildHasher>,
+    ) -> Option<FxHashMap<Arc<OsStr>, &'a str>> {
+        (self.resolver.is_some() && !js_parser_modules.is_empty()).then(|| {
+            let shadows: FxHashMap<Arc<OsStr>, &str> = js_parser_modules
+                .iter()
+                .filter_map(|module| {
+                    Some((Arc::clone(&module.path), module.shadow.as_ref()?.source_text.as_str()))
+                })
+                .collect();
+            paths_set.extend(shadows.keys().cloned());
+            shadows
+        })
+    }
+
     fn collect_js_parser_modules(
         &self,
         file_system: &(dyn RuntimeFileSystem + Sync + Send),
@@ -865,8 +889,10 @@ impl Runtime {
                     }
                 };
 
+                // When the import plugin is enabled, build the shadow even for files with no
+                // native rules, so they still enter the module graph (see `run_with_js_parser`).
                 let (messages, directives, shadow) =
-                    self.linter.run_with_js_parser(path_ref, source_text);
+                    self.linter.run_with_js_parser(path_ref, source_text, self.resolver.is_some());
 
                 JsParserModule {
                     path: Arc::clone(path),
@@ -984,6 +1010,12 @@ impl Runtime {
     /// through its shadow source (see `process_path_to_module`), and the graph-resolved
     /// module record is used here, so native rules requiring cross-file module info see
     /// the file's loaded modules.
+    ///
+    /// This re-parses the shadow source even when the import plugin already parsed it once
+    /// to build the graph record. The duplicate parse is deliberate: the graph phase runs
+    /// inside a rayon scope whose per-group allocators are released before this lint phase,
+    /// so its semantic cannot be carried over. The re-parse cost is accepted rather than
+    /// hold every group's allocators alive until the end.
     fn lint_shadow_source<'a>(
         &self,
         path: &Path,
@@ -1116,40 +1148,12 @@ impl Runtime {
 
         // Files with an external (JS) parser are parsed on JS side, same as in `run_impl`.
         // Native rules run on their shadow sources after the module graph is built (below).
-        // Only walk overrides per-file when some override actually configures a parser;
-        // otherwise every path is a native-parser path.
-        let (js_parser_paths, paths): (Vec<_>, Vec<_>) =
-            if self.linter.has_external_parser_overrides() {
-                paths.into_iter().partition(|path| self.linter.has_external_parser(Path::new(path)))
-            } else {
-                (Vec::new(), paths)
-            };
-
-        let js_parser_modules = if js_parser_paths.is_empty() {
-            vec![]
-        } else {
-            let js_parser_paths: IndexSet<Arc<OsStr>, FxBuildHasher> =
-                js_parser_paths.into_iter().collect();
-            self.collect_js_parser_modules(file_system, &js_parser_paths)
-        };
+        let (paths, js_parser_modules) = self.build_js_parser_modules(file_system, paths);
 
         self.modules_by_path.pin().reserve(paths.len() + js_parser_modules.len());
         let mut paths_set: IndexSet<Arc<OsStr>, FxBuildHasher> = paths.into_iter().collect();
 
-        // Same as in `run_impl`: with the import plugin enabled, files parsed by an
-        // external (JS) parser take part in the module graph as graph-only modules.
-        let js_parser_shadows: Option<FxHashMap<Arc<OsStr>, &str>> = (self.resolver.is_some()
-            && !js_parser_modules.is_empty())
-        .then(|| {
-            let shadows: FxHashMap<Arc<OsStr>, &str> = js_parser_modules
-                .iter()
-                .filter_map(|module| {
-                    Some((Arc::clone(&module.path), module.shadow.as_ref()?.source_text.as_str()))
-                })
-                .collect();
-            paths_set.extend(shadows.keys().cloned());
-            shadows
-        });
+        let js_parser_shadows = self.build_js_parser_shadows(&js_parser_modules, &mut paths_set);
 
         let messages = Mutex::new(Vec::<Message>::new());
         rayon::scope(|scope| {

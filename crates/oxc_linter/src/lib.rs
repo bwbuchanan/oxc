@@ -593,8 +593,13 @@ impl Linter {
     /// Returns the messages, the file's [`DisableDirectives`] (`None` if the file
     /// was not linted, or linting failed before directives could be built), and the
     /// [`ShadowLintInput`] for running native rules on the file's shadow source
-    /// (`None` if the file has no native rules configured, or a shadow source could
-    /// not be built - native rules are then skipped for the file).
+    /// (`None` if a shadow source could not be built, or is not needed - see below).
+    ///
+    /// A shadow source is built when the file has native rules configured, or when
+    /// `build_shadow_for_graph` is `true` (the import plugin is enabled, so the file must
+    /// enter the module graph as a graph-only module built from its shadow - otherwise
+    /// files importing it would get import-plugin false positives). When neither holds, no
+    /// shadow is built and the file is only parsed if it has external (JS plugin) rules.
     ///
     /// # Panics
     /// Panics if no external parser is configured for the file (check with
@@ -604,6 +609,7 @@ impl Linter {
         &self,
         path: &Path,
         source_text: &str,
+        build_shadow_for_graph: bool,
     ) -> (Vec<Message>, Option<DisableDirectives>, Option<ShadowLintInput>) {
         const BOM: &str = "\u{feff}";
         const BOM_LEN: usize = BOM.len();
@@ -616,11 +622,12 @@ impl Linter {
 
         let external_rules = &resolved.external_rules;
         // Native rules run on the file's shadow source (see `shadow_source` module docs).
-        // Even if no external rules are configured, the file must still be sent to JS
-        // to be parsed, as the masked regions the shadow source is built from can only
-        // be determined from the parser's AST.
+        // Even if no external rules are configured, the file must still be sent to JS to be
+        // parsed when a shadow is needed (native rules or the module graph), as the masked
+        // regions the shadow source is built from can only be determined from the parser's AST.
         let has_native_rules = !resolved.rules.is_empty();
-        if external_rules.is_empty() && !has_native_rules {
+        let build_shadow = has_native_rules || build_shadow_for_graph;
+        if external_rules.is_empty() && !build_shadow {
             return (vec![], None, None);
         }
 
@@ -685,10 +692,11 @@ impl Linter {
             }
         };
 
-        // Build the shadow source for native rules, from the masked regions reported by JS side.
-        // `masked_regions` is `None` if JS side could not determine them - native rules are
-        // then skipped for this file (only JS plugin rules run, the previous behavior).
-        let shadow_lint_input = if has_native_rules {
+        // Build the shadow source, from the masked regions reported by JS side. It is used to
+        // run native rules on the file, and (when the import plugin is on) to include the file
+        // in the module graph. `masked_regions` is `None` if JS side could not determine them -
+        // native linting and graph participation are then skipped for the file.
+        let shadow_lint_input = if build_shadow {
             result.masked_regions.as_ref().and_then(|regions| {
                 let regions = regions
                     .iter()
@@ -771,6 +779,7 @@ impl Linter {
         &self,
         _path: &Path,
         _source_text: &str,
+        _build_shadow_for_graph: bool,
     ) -> (Vec<Message>, Option<DisableDirectives>, Option<ShadowLintInput>) {
         (vec![], None, None)
     }
