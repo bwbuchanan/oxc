@@ -91,6 +91,10 @@ struct JsParserModule {
     messages: Vec<Message>,
     directives: Option<DisableDirectives>,
     shadow: Option<ShadowLintInput>,
+    /// Whether the file has native rules configured. When `false`, `shadow` (if present)
+    /// exists only to feed the module graph, so the shadow-lint pass is skipped: running
+    /// zero native rules on it would just be a wasted re-parse (see `finish_js_parser_modules`).
+    run_native_rules: bool,
 }
 
 /// A module processed from a path
@@ -885,13 +889,14 @@ impl Runtime {
                             )],
                             directives: None,
                             shadow: None,
+                            run_native_rules: false,
                         };
                     }
                 };
 
                 // When the import plugin is enabled, build the shadow even for files with no
                 // native rules, so they still enter the module graph (see `run_with_js_parser`).
-                let (messages, directives, shadow) =
+                let (messages, directives, shadow, run_native_rules) =
                     self.linter.run_with_js_parser(path_ref, source_text, self.resolver.is_some());
 
                 JsParserModule {
@@ -900,6 +905,7 @@ impl Runtime {
                     messages,
                     directives,
                     shadow,
+                    run_native_rules,
                 }
             })
             .collect()
@@ -919,7 +925,14 @@ impl Runtime {
         diff_manager: &Arc<DiffManager>,
     ) {
         modules.into_par_iter().for_each(|module| {
-            let JsParserModule { path, source_text, mut messages, directives, shadow } = module;
+            let JsParserModule {
+                path,
+                source_text,
+                mut messages,
+                directives,
+                shadow,
+                run_native_rules,
+            } = module;
             let path = Path::new(&path);
 
             let Some(source_text) = source_text else {
@@ -935,7 +948,9 @@ impl Runtime {
 
             // Run native rules on the shadow source (must happen before the directives are
             // moved into the map below, so "used" markers from the native run are merged in).
-            if let Some(shadow) = &shadow {
+            // Skipped when the file has no native rules: its shadow exists only to feed the
+            // module graph (already done), so linting it would be a wasted re-parse.
+            if run_native_rules && let Some(shadow) = &shadow {
                 let allocator_guard = self.allocator_pool.get();
                 messages.extend(self.lint_shadow_source(
                     path,
@@ -1239,11 +1254,19 @@ impl Runtime {
         // files parsed by an external (JS) parser (same as `finish_js_parser_modules`,
         // but collecting messages instead of reporting, and without fixes).
         for module in js_parser_modules {
-            let JsParserModule { path, source_text, messages: js_messages, directives, shadow } =
-                module;
+            let JsParserModule {
+                path,
+                source_text,
+                messages: js_messages,
+                directives,
+                shadow,
+                run_native_rules,
+            } = module;
             let path = Path::new(&path);
             messages.extend(js_messages);
-            if let (Some(shadow), Some(source_text)) = (&shadow, &source_text) {
+            // Skip the shadow-lint re-parse for files with no native rules; their shadow only
+            // feeds the module graph (see `finish_js_parser_modules`).
+            if run_native_rules && let (Some(shadow), Some(source_text)) = (&shadow, &source_text) {
                 let allocator_guard = self.allocator_pool.get();
                 messages.extend(self.lint_shadow_source(
                     path,

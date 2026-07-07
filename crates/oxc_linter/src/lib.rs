@@ -591,9 +591,12 @@ impl Linter {
     /// of the override matching the file, and external (JS plugin) rules run on it there.
     ///
     /// Returns the messages, the file's [`DisableDirectives`] (`None` if the file
-    /// was not linted, or linting failed before directives could be built), and the
-    /// [`ShadowLintInput`] for running native rules on the file's shadow source
-    /// (`None` if a shadow source could not be built, or is not needed - see below).
+    /// was not linted, or linting failed before directives could be built), the
+    /// [`ShadowLintInput`] for the file's shadow source (`None` if a shadow source could
+    /// not be built, or is not needed - see below), and whether the file has native rules
+    /// configured (so the caller knows whether the shadow is worth linting - a shadow built
+    /// only for the graph has no native rules to run, so linting it would just be a wasted
+    /// re-parse).
     ///
     /// A shadow source is built when the file has native rules configured, or when
     /// `build_shadow_for_graph` is `true` (the import plugin is enabled, so the file must
@@ -610,7 +613,7 @@ impl Linter {
         path: &Path,
         source_text: &str,
         build_shadow_for_graph: bool,
-    ) -> (Vec<Message>, Option<DisableDirectives>, Option<ShadowLintInput>) {
+    ) -> (Vec<Message>, Option<DisableDirectives>, Option<ShadowLintInput>, bool) {
         const BOM: &str = "\u{feff}";
         const BOM_LEN: usize = BOM.len();
 
@@ -628,7 +631,7 @@ impl Linter {
         let has_native_rules = !resolved.rules.is_empty();
         let build_shadow = has_native_rules || build_shadow_for_graph;
         if external_rules.is_empty() && !build_shadow {
-            return (vec![], None, None);
+            return (vec![], None, None, has_native_rules);
         }
 
         let mut messages = vec![];
@@ -688,7 +691,7 @@ impl Linter {
             Err(err) => {
                 let message = format!("Error running JS plugin.\nFile path: {path_string}\n{err}");
                 messages.push(Message::new(OxcDiagnostic::error(message), PossibleFixes::None));
-                return (messages, None, None);
+                return (messages, None, None, has_native_rules);
             }
         };
 
@@ -767,7 +770,7 @@ impl Linter {
             |message| messages.push(message),
         );
 
-        (messages, Some(disable_directives), shadow_lint_input)
+        (messages, Some(disable_directives), shadow_lint_input, has_native_rules)
     }
 
     /// Lint a file which is parsed by an external (JS) parser.
@@ -780,8 +783,8 @@ impl Linter {
         _path: &Path,
         _source_text: &str,
         _build_shadow_for_graph: bool,
-    ) -> (Vec<Message>, Option<DisableDirectives>, Option<ShadowLintInput>) {
-        (vec![], None, None)
+    ) -> (Vec<Message>, Option<DisableDirectives>, Option<ShadowLintInput>, bool) {
+        (vec![], None, None, false)
     }
 
     #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
